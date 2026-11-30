@@ -7,7 +7,7 @@
 Org_Auths/
 
 # Generated cleanup runs (do not commit customer inventory)
-axl-cleanup/
+/axl-cleanup/
 spec-objects.md
 inventory.json
 cleanup-results.md
