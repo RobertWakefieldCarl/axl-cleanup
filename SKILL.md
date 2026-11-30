@@ -47,13 +47,25 @@ Out of scope:
 - **CX Activate / shared org.** State org name + region (`whoami` or harness equivalent) before any
   write. Prefer **inactive** or **unpublish** when the facilitator is unsure; full delete only when
   they opt in.
+- **Prove you are in the right org, twice.** Credentials in `mcp.json` get rotated between engagements,
+  and the live org may no longer be the session's org. Resolve the org from the API *and* from the
+  capsule (`memory/Overview.md` records `Genesys Cloud org: <name> (<id>, <region>)`). If the two
+  disagree, **stop** — deleting against the wrong org is unrecoverable. Do not infer the region from
+  `AVA_HABITAT`: a value of `prod` carries no region, so probe the login hosts until one authenticates.
 - **Never print credentials.** Use the AVA harness MCP entry in `~/.cursor/mcp.json` (or project
   `mcp.json`) for OAuth — same as other AXL skills.
 - **Capsule-only is not enough for flows.** Bot/inbound/Navigator flow names often live in
   `memory/Agent-Notes.md`, `memory/Worklog.md`, `.ava-lifecycle/` handoffs, or post-review reports —
-  cross-check with `list_resources` before delete.
+  cross-check with `list_resources` before delete. Session notes are frequently **wrong or stale** about
+  flows; the authoritative source is dependency tracking (Step 2).
 - **Stop on dependency errors.** If an AVA or flow delete fails because something still references it,
   report the blocker and ask — do not delete unrelated assets to force it.
+- **Check for version drift before any destructive call.** The capsule is a snapshot; the AVA may have
+  moved on since it was packaged. Compare the capsule's version against the live
+  `latestSavedVersion` / `latestProductionReadyVersion` and **stop to ask** if they differ. Deleting
+  Data Actions that a newer live version still binds will break a working agent. See Step 2.
+- **Never trust `list_resources` as an exhaustive inventory.** It has been observed returning 57 AVAs in
+  an org that held 72. Use it to search; confirm existence and absence by **ID** against the Platform API.
 
 ## Workflow
 
@@ -75,6 +87,7 @@ Copy this checklist and track progress:
 2. **Ask for the name of the file** (path or basename). Accept:
 
    - `*.tar.gz` / `*.tgz` (standard `axl-capsule finalize` output)
+   - `*.gz` (a renamed tarball — the extractor checks the gzip magic bytes)
    - `*.zip` (if the customer repackaged the capsule)
 
    If they do not have an archive but still have the live session folder (`axl-sessions/AXL-<customer>/`
@@ -117,12 +130,50 @@ Run the inventory helper to collect structured JSON, then merge into the markdow
 node "<SkillDir>/scripts/inventory-capsule.mjs" --root "axl-cleanup/<run>/capsule" > inventory.json
 ```
 
-**Cross-check in the org** (harness MCP `list_resources`):
+**Confirm the org before any lookup.** Resolve `GET /api/v2/organizations/me` and compare it with the org
+recorded in the capsule's `memory/Overview.md`. Record both in the Provenance table and state whether they
+agree. A mismatch halts the run.
+
+**Cross-check in the org** (harness MCP `list_resources`, then confirm by ID):
 
 - `ava` — filter by AVA name from spec / version definition
 - `data_action` — each tool id or name from inventory
 - `knowledge_base` / `knowledge_source` — each knowledge tool
 - `botflow` — names from notes + any facilitator-supplied flow names
+
+**Sweep for superseded siblings.** Version churn leaves orphaned mocks that appear in *no* version
+definition, so a capsule-only inventory misses them. List all Data Actions and match the session's naming
+prefix (e.g. `AXL_Lending_*`), then mark anything bound to no live AVA version as superseded.
+
+**Find flow references authoritatively.** Do not rely on session notes. Ask Architect directly:
+
+```text
+GET /api/v2/architect/dependencytracking/consumingresources
+      ?id=<agentId>&objectType=AGENTICVIRTUALAGENT&pageSize=50
+```
+
+Then, for each flow returned, list what *it* consumes — a flow often binds the session knowledge base in
+its own `settingsKnowledge` block, independently of the AVA:
+
+```text
+GET /api/v2/architect/dependencytracking/consumedresources
+      ?id=<flowId>&version=<publishedVersion>&objectType=BOTFLOW&pageSize=100
+```
+
+Record every referencing flow in `spec-objects.md`, and note whether each is **session-created** (safe to
+delete) or a **reusable harness flow** that merely points at the AVA (edit, never delete). A flow whose
+outcomes, queues and wrap-up codes belong to a *different* engagement is a harness flow.
+
+**Version-drift check — do this before Step 3.** For the AVA, compare:
+
+| Source | Field |
+|--------|-------|
+| Capsule | `version-definition.json` → `version` |
+| Live org | `GET /api/v2/agentic/virtualagents/{id}` → `latestSavedVersion`, `latestProductionReadyVersion` |
+
+If the live version is **higher** than the capsule's, work continued after packaging. Pull the tool list
+from the *live* versions, not the capsule, and surface the drift to the facilitator in Step 3. Any Data
+Action still bound by a live version must be called out as "deleting this breaks the running agent."
 
 Mark each row:
 
@@ -165,19 +216,37 @@ Read [references/deletion-order.md](references/deletion-order.md) for dependency
 
 Suggested order:
 
-1. Unpublish or delete **inbound call flows** that route to session bot flows (if approved)
-2. Delete **bot flows** (Architect `DELETE /api/v2/flows/{id}` — pattern in `ava-bot-flow-builder`)
-3. Delete **Navigator** bot + inbound pair if both are approved and listed
-4. Delete the **AVA** (`assistants` API — remove only approved `agentId`; delete versions first if required)
-5. Delete **Data Actions** — prefer **`axl-gc-functions`** `cleanup_gc_function.js` when an
-   `ownership-manifest.json` exists; otherwise harness-documented DELETE on managed actions only
-6. Delete **knowledge bases** / detach **knowledge sources** per platform rules (sources may be shared —
+1. **Clear references first.** For each flow found in Step 2, either delete it (session-created and
+   approved) or **edit out the reference** (reusable harness flow). Nothing downstream will delete while a
+   flow still points at it. See `references/deletion-order.md` for the export → diff → import pattern.
+2. Unpublish or delete **inbound call flows** that route to session bot flows (if approved)
+3. Delete **bot flows** (Architect `DELETE /api/v2/flows/{id}` — pattern in `ava-bot-flow-builder`)
+4. Delete **Navigator** bot + inbound pair if both are approved and listed
+5. Remove the **AVA**. `DELETE /api/v2/agentic/virtualagents/{id}` returns **405 Method Not Allowed** —
+   there is no delete verb for AVAs on this API. Hand the facilitator the org, AVA name and ID and ask
+   them to delete it in the Admin UI. Plan for this: an AVA row can never be closed out by this skill
+   alone.
+6. Delete **Data Actions** — prefer **`axl-gc-functions`** `cleanup_gc_function.js` when an
+   `ownership-manifest.json` exists; otherwise harness-documented DELETE on managed actions only.
+   **Do these after the AVA is actually gone.** Deleting them while the AVA survives leaves a Published
+   agent whose tools resolve to nothing.
+7. Delete **knowledge bases** / detach **knowledge sources** per platform rules (sources may be shared —
    respect `recommended: no`)
 
 After each batch, verify absence or deleted state via `list_resources` or GET returning 404.
 
-On partial failure, write `cleanup-results.md` with succeeded / failed / skipped and **do not** continue
+On partial failure, write `cleanup-results.md` using
+[references/cleanup-results-template.md](references/cleanup-results-template.md), and **do not** continue
 to dependent deletes without facilitator direction.
+
+Read error codes precisely before reacting — they mean different things and only one is worth retrying:
+
+| Code | Meaning | Action |
+|------|---------|--------|
+| 403 | missing OAuth scope | stop, list the scope |
+| 405 | no delete verb exists (AVAs) | hand off to the Admin UI; never retry |
+| 409 | something still references it | find the referrer; retry only after it is cleared |
+| 404 | already gone | treat as success |
 
 ### Step 5 — Cleanup summary
 
@@ -186,6 +255,10 @@ Report:
 - Capsule file used and extract path
 - Path to `spec-objects.md` and `cleanup-results.md` (if deletes ran)
 - Counts deleted / skipped / failed by category
+- **Outstanding work and its owner** — most runs end partial, because the AVA needs an Admin UI delete.
+  Give the facilitator the org, region, AVA name and ID, and offer to verify the 404 afterwards.
+- Any **side effects**: a surviving AVA whose Data Actions were deleted is now broken; an edited flow may
+  answer differently. Say so plainly rather than reporting a clean count.
 - Reminder: local `axl-sessions/` and `.ava-lifecycle/` folders are **not** removed unless the facilitator
   asks for local file cleanup (separate from org teardown)
 
@@ -195,8 +268,9 @@ Report:
 |------|----------|
 | `SKILL.md` | This workflow |
 | `references/spec-objects-template.md` | `spec-objects.md` layout |
-| `references/deletion-order.md` | Delete order, scopes, sibling skill delegation |
-| `scripts/extract-capsule.mjs` | Extract `.tar.gz` / `.zip` (+ optional checksum verify) |
+| `references/cleanup-results-template.md` | `cleanup-results.md` layout for partial or failed runs |
+| `references/deletion-order.md` | Delete order, scopes, flow-edit pattern, sibling skill delegation |
+| `scripts/extract-capsule.mjs` | Extract `.tar.gz` / `.tgz` / `.gz` / `.zip` (+ optional checksum verify) |
 | `scripts/inventory-capsule.mjs` | JSON inventory from capsule workspace |
 
 ## Examples

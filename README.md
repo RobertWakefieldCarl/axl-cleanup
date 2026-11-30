@@ -6,10 +6,14 @@ Cursor **Agent Skill** for tearing down Genesys Cloud objects created during a s
 
 ## What it does
 
-1. **Extract** an **axl-capsule** archive (`.tar.gz` / `.zip`) — the agent asks for the file name.
+1. **Extract** an **axl-capsule** archive (`.tar.gz` / `.tgz` / `.gz` / `.zip`) — the agent asks for the file name.
 2. **Inventory** session-created assets into `spec-objects.md`: AVAs, Data Actions, knowledge bases/sources, bot flows, inbound flows, and optional post-review artifacts.
 3. **Confirm** with the facilitator what to remove from the org, including an **All recommended** option.
-4. **Delete** only approved objects in a safe dependency order, with plan-before-apply and verification.
+4. **Clear references** — edit the AVA out of any reusable Architect flow that points at it (export → diff → import).
+5. **Delete** only approved objects in a safe dependency order, with plan-before-apply and verification.
+
+Expect most runs to end **partial**: AVAs have no delete verb on the Platform API (`405`), so the
+facilitator finishes that one in the Admin UI.
 
 Nothing is removed from a Genesys org until the facilitator explicitly approves rows in `spec-objects.md`.
 
@@ -48,12 +52,13 @@ The agent normally runs these during the skill workflow; you do not need to run 
 
 ```mermaid
 flowchart LR
-  archive["Capsule .tar.gz / .zip"] --> extract["extract-capsule.mjs"]
-  extract --> invent["inventory + list_resources"]
+  archive["Capsule .tar.gz / .gz / .zip"] --> extract["extract-capsule.mjs"]
+  extract --> invent["inventory + dependency tracking + drift check"]
   invent --> spec["spec-objects.md"]
   spec --> review["Facilitator: All recommended or subset"]
-  review --> delete["Delete in dependency order"]
-  delete --> report["cleanup-results.md"]
+  review --> refs["Clear flow references"]
+  refs --> delete["Delete in dependency order"]
+  delete --> report["cleanup-results.md + Admin UI hand-off"]
 ```
 
 Full steps and guardrails: [SKILL.md](SKILL.md).
@@ -64,7 +69,8 @@ Full steps and guardrails: [SKILL.md](SKILL.md).
 |------|---------|
 | [SKILL.md](SKILL.md) | Agent workflow (source of truth) |
 | [references/spec-objects-template.md](references/spec-objects-template.md) | `spec-objects.md` template |
-| [references/deletion-order.md](references/deletion-order.md) | Delete order, APIs, sibling delegation |
+| [references/cleanup-results-template.md](references/cleanup-results-template.md) | `cleanup-results.md` template for partial runs |
+| [references/deletion-order.md](references/deletion-order.md) | Delete order, APIs, flow-edit pattern, sibling delegation |
 | [scripts/extract-capsule.mjs](scripts/extract-capsule.mjs) | Unpack capsule archives |
 | [scripts/inventory-capsule.mjs](scripts/inventory-capsule.mjs) | Capsule → JSON inventory |
 

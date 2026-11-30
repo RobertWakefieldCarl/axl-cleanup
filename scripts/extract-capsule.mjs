@@ -15,7 +15,7 @@ function usage() {
   console.error(`Usage:
   node extract-capsule.mjs --archive <path> --dest <dir> [--verify]
 
-  --archive   .tar.gz, .tgz, or .zip from axl-capsule finalize (or repackaged zip)
+  --archive   .tar.gz, .tgz, .gz, or .zip from axl-capsule finalize (or repackaged zip)
   --dest      Empty or new directory; capsule root will be inside it
   --verify    If CHECKSUMS.txt exists under extracted root, verify SHA-256 entries`);
   process.exit(1);
@@ -39,6 +39,17 @@ function sha256File(filePath) {
   const hash = crypto.createHash("sha256");
   hash.update(fs.readFileSync(filePath));
   return hash.digest("hex");
+}
+
+function isGzip(filePath) {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const magic = Buffer.alloc(2);
+    fs.readSync(fd, magic, 0, 2, 0);
+    return magic[0] === 0x1f && magic[1] === 0x8b;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function findCapsuleRoot(dest) {
@@ -66,11 +77,13 @@ function extractArchive(archive, dest) {
     }
     return;
   }
-  if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) {
+  // A facilitator-renamed capsule often arrives as a bare ".gz" rather than ".tar.gz".
+  // Trust the gzip magic bytes over the file name before refusing it.
+  if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || (lower.endsWith(".gz") && isGzip(archive))) {
     execSync(`tar -xzf ${JSON.stringify(archive)} -C ${JSON.stringify(dest)}`, { stdio: "inherit" });
     return;
   }
-  throw new Error(`Unsupported archive type: ${archive} (use .tar.gz, .tgz, or .zip)`);
+  throw new Error(`Unsupported archive type: ${archive} (use .tar.gz, .tgz, .gz, or .zip)`);
 }
 
 function verifyChecksums(capsuleRoot) {

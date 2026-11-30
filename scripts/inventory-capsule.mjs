@@ -43,12 +43,20 @@ function walkFiles(dir, suffix, out = []) {
   return out;
 }
 
+// A published version definition nests its tools under `definition`, and each tool
+// carries the org object it binds under `target` ({ id, name }) rather than at the
+// top level. `version` is a plain string ("19.0").
 function toolsFromVersionDefinition(def) {
-  const tools = def?.tools || def?.version?.tools || [];
+  const tools = def?.definition?.tools || def?.tools || def?.version?.tools || [];
+  const rawVersion = def?.version;
   const ava = {
     agentId: def?.agentId || def?.id || def?._meta?.agent_id || null,
-    name: def?.name || def?.displayName || null,
-    version: def?.version?.version || def?.versionNumber || null,
+    name: def?.name || def?.displayName || def?.definition?.name || null,
+    version:
+      typeof rawVersion === "string" || typeof rawVersion === "number"
+        ? String(rawVersion)
+        : rawVersion?.version || def?.versionNumber || null,
+    status: def?.status || null,
   };
   const dataActions = [];
   const knowledgeBases = [];
@@ -56,8 +64,14 @@ function toolsFromVersionDefinition(def) {
   for (const tool of tools) {
     const type = tool?.type || tool?.toolType;
     const entry = {
-      name: tool?.name || tool?.displayName,
-      id: tool?.id || tool?.actionId || tool?.knowledgeBaseId || tool?.knowledgeSourceId,
+      toolName: tool?.name || tool?.displayName,
+      name: tool?.target?.name || tool?.name || tool?.displayName,
+      id:
+        tool?.target?.id ||
+        tool?.id ||
+        tool?.actionId ||
+        tool?.knowledgeBaseId ||
+        tool?.knowledgeSourceId,
       type,
     };
     if (type === "DataAction" || type === "data_action") dataActions.push(entry);
@@ -117,7 +131,16 @@ function main() {
   for (const f of versionFiles) {
     if (/design-artifact/i.test(f)) continue;
     const j = readJsonIfExists(f);
-    if (j && (j.tools || j.version)) versionDefs.push({ file: f, ...toolsFromVersionDefinition(j) });
+    if (!j) continue;
+    // Scorecards and eval manifests also carry `agentId` and `version`, so match on
+    // the presence of a tools array instead - otherwise every eval run is reported
+    // as a version definition with no tools.
+    const parsed = toolsFromVersionDefinition(j);
+    const toolCount =
+      parsed.dataActions.length + parsed.knowledgeBases.length + parsed.knowledgeSources.length;
+    if (toolCount > 0 || /version-definition/i.test(path.basename(f))) {
+      versionDefs.push({ file: f, ...parsed });
+    }
   }
 
   const design = readJsonIfExists(path.join(avaDir, "design-artifact.json"));
